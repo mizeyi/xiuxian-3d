@@ -6,6 +6,8 @@
 
 **在线试玩：<https://mizeyi.github.io/xiuxian-3d/>**
 
+打开后如果云端接口接不通（GitHub Pages 上常见），直接点登录框下方的「**无账号 · 以散人入世**」，存档会写在本机浏览器里，照样能玩。
+
 ![世界俯瞰](screenshots/world.webp)
 
 ## 玩法

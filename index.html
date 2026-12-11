@@ -484,6 +484,9 @@
   #gate button.ghost{background:transparent;border:1px solid rgba(120,180,230,.4);
     color:#9fd0f0;font-weight:400}
   #gate .gtip{margin-top:14px;font-size:11px;color:#456478;letter-spacing:1px}
+  #gate .glocal{margin-top:11px;font-size:11px;letter-spacing:1px;color:#5d7f96;
+    cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+  #gate .glocal:hover{color:#9fe6ff}
 
   /* 灵力 */
   #spBar{background:linear-gradient(90deg,#6a5acd,#b8a0ff)}
@@ -648,6 +651,7 @@
       <button id="gateSignup" class="ghost">注 册</button>
     </div>
     <div class="gtip" id="gateTip">首次来？填账号密码后点「注册」</div>
+    <div class="glocal" id="gateLocal">无账号 · 以散人入世（存档只在本机）</div>
   </div>
 </div>
 <canvas id="c"></canvas>
@@ -8449,7 +8453,7 @@ const CLOUD_CFG = {
 
 const NET = {
   cloud: null, pid: '', name: '',
-  ready: false, err: '',
+  ready: false, err: '', local: false,
   pushAt: 0, pullAt: 0, chatAt: 0, uiAt: 0,
   peers: new Map(),
   chatId: 0, chatPending: false,
@@ -8880,6 +8884,18 @@ function snapshot() {
 }
 
 async function saveNow(force) {
+  /* 单机模式：不走云端，直接写 localStorage。
+     GitHub Pages、离线打开这类环境够不到云端接口，没有这条分支的话
+     存档会静默失败 —— 玩家以为存上了，其实每次刷新都在从零开始。 */
+  if (NET.local) {
+    if (G.gate || G.ended || G.dying) return;
+    const nowL = performance.now();
+    if (!force && nowL - saveLastAt < 8000) return;
+    saveLastAt = nowL;
+    try { localStorage.setItem('xx_save', JSON.stringify(snapshot())); }
+    catch (e) { NET.err = String((e && e.message) || e); }
+    return;
+  }
   if (!NET.ready || G.gate || G.ended || G.dying) return;
   if (saveBusy) return;
   const now = performance.now();
@@ -8906,6 +8922,12 @@ async function saveNow(force) {
    用 upsert 覆盖而不是 delete —— 删除接口万一不可用，墓碑同样能让 restoreSave 拒绝。 */
 async function sealSave() {
   /* 不看 G.gate：封档是"这一世结束了"的事，跟入世界面开没开无关 */
+  if (NET.local) {
+    try {
+      localStorage.setItem('xx_save', JSON.stringify({ v: SAVE_VERSION, over: 1, ts: Date.now() }));
+    } catch (e) {}
+    return;
+  }
   if (!NET.ready || !NET.cloud) return;
   try {
     const r = await NET.cloud.database.from('saves').upsert({
@@ -8921,6 +8943,12 @@ async function sealSave() {
 }
 
 async function loadSave() {
+  if (NET.local) {
+    try {
+      const raw = localStorage.getItem('xx_save');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
   if (!NET.ready) return null;
   try {
     const r = await NET.cloud.database.from('saves')
@@ -9796,6 +9824,20 @@ function gateBoot() {
     }
   }
 
+  /* 单机入世：云端够不到时的唯一通路。
+     存档写 localStorage，账号就是这台机器，换设备/换浏览器就是新的一世。 */
+  function startLocal() {
+    NET.local = true;
+    NET.ready = false;
+    try { localStorage.setItem('xx_local', '1'); } catch (e) {}
+    let nick = '';
+    try { nick = (localStorage.getItem('xx_name') || '').slice(0, 8); } catch (e) {}
+    finishAuth({ aid: 'local', token: '', nickname: nick || '散人' }).catch(e => {
+      lock(false);
+      tip('入世失败 · ' + String((e && e.message) || e), 1);
+    });
+  }
+
   async function submit(mode) {
     const aid = ((idEl && idEl.value) || '').trim();
     const pass = (passEl && passEl.value) || '';
@@ -9812,7 +9854,9 @@ function gateBoot() {
         : await authLogin(aid, pass);
       await finishAuth(res);
     } catch (e) {
-      tip(String((e && e.message) || e), 1);
+      /* 连不上云端时别把 "Failed to fetch" 原样丢给玩家 —— 告诉他还有单机这条路 */
+      const m0 = String((e && e.message) || e);
+      tip(/fetch|network|Failed|ECONN/i.test(m0) ? '云端接不通 · 可点下方「以散人入世」' : m0, 1);
       lock(false);
     }
   }
@@ -9820,6 +9864,8 @@ function gateBoot() {
   const loginBtn = $('gateLogin'), signupBtn = $('gateSignup');
   if (loginBtn) loginBtn.addEventListener('click', () => submit('login'));
   if (signupBtn) signupBtn.addEventListener('click', () => submit('signup'));
+  const localBtn = $('gateLocal');
+  if (localBtn) localBtn.addEventListener('click', startLocal);
 
   for (const el of [idEl, passEl, nameEl]) {
     if (!el) continue;
@@ -9841,6 +9887,11 @@ function gateBoot() {
       .then(finishAuth)
       .catch(e => { lock(false); tip('自动入世失败 · ' + String((e && e.message) || e), 1); });
   }
+
+  /* 上次是单机入世：直接续本机存档，不用每回都点一次 */
+  let localOn = '';
+  try { localOn = localStorage.getItem('xx_local') || ''; } catch (e) {}
+  if (localOn === '1') { startLocal(); return; }
 
   /* 本机存过 token 就直接续上，不用每次输密码 */
   if (savedAid && savedToken) {
@@ -9891,6 +9942,7 @@ function logoutBoot() {
     try {
       localStorage.removeItem('xx_token');   /* 取消免密，下次要输密码 */
       localStorage.removeItem('xx_pid');
+      localStorage.removeItem('xx_local');   /* 下次回到登录页，可以选账号或再来单机 */
       /* xx_aid / xx_name 留着：登录表单会填好账号和道号，切换时改一下就行 */
     } catch (e) {}
 
